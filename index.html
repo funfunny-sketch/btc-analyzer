@@ -38,6 +38,7 @@ a{color:#58a6ff}
 </div>
 
 <div class="card">
+  <div id="trust" class="mut" style="text-align:center;font-weight:700"></div>
   <div id="side">…</div>
   <div class="mut" style="text-align:center" id="score"></div>
   <div class="grid" style="margin-top:8px">
@@ -70,9 +71,15 @@ a{color:#58a6ff}
   <p id="calc" style="margin-top:8px"></p>
 </div>
 
-<div class="card"><h2>اختبار الاستراتيجية على الماضي</h2>
-  <button id="bt">شغّل الاختبار</button>
+<div class="card"><h2>🧠 التعلّم الذاتي</h2>
+  <p id="learnInfo" class="mut"></p>
+  <div class="row" style="justify-content:flex-start;margin-top:8px"><button id="learn">تعلّم الآن</button><button id="bt">اعرض الاختبار</button><button id="reset">إعادة الضبط</button></div>
   <div id="btout" style="margin-top:8px"></div>
+</div>
+
+<div class="card"><h2>📒 سجل الإشارات الفعلية</h2>
+  <p id="jsum" class="mut"></p><ul id="journal" style="margin-top:6px"></ul>
+  <div class="row" style="justify-content:flex-start;margin-top:8px"><button id="exp">حفظ نسخة احتياطية</button><button id="imp">استرجاع</button><input id="file" type="file" accept=".json,application/json" hidden></div>
 </div>
 
 <div class="card warn">⚠️ هذه أداة تعليمية وليست نصيحة مالية. الإشارة ليست ضماناً، وتداول الفيوتشر قد يخسرك كامل الهامش. جرّب على حساب تجريبي أولاً.</div>
@@ -163,17 +170,105 @@ function backtest(c,d,mode){
   }
   let eq=0,peak=0,dd=0;for(const t of tr){eq+=t;peak=Math.max(peak,eq);dd=Math.max(dd,peak-eq)}
   return{n:tr.length,win:tr.length?tr.filter(t=>t>0).length/tr.length:0,total:eq,dd}}
+
+/* ===== التعلّم ===== */
+const base=mode=>({th:MODES[mode].th,atrK:MODES[mode].atrK,rr:2,trend:false,w:{}});
+function features(c,d,mode){const F=[];for(let i=210;i<c.length;i++)F[i]=evaluate(c,d,i,mode,null).reasons;return F}
+function decide(r,p,d,i,c,extra){
+  let sc=extra||0;for(const x of r)sc+=x.w*(p.w[x.t]??1);
+  sc=Math.max(-100,Math.min(100,Math.round(sc)));
+  let side=sc>=p.th?1:sc<=-p.th?-1:0;
+  if(side&&p.trend&&d.e200[i]!==null&&Math.sign(c[i].c-d.e200[i])!==side)side=0;
+  return{score:sc,side}}
+/* محاكاة صفقة: الدخول بافتتاح الشمعة التالية. null = لم تنته بعد */
+function trade(c,i,side,risk,rr){
+  if(i+1>=c.length)return null;
+  const e=c[i+1].o,sl=e-side*risk,tp=e+side*rr*risk;
+  for(let j=i+1;j<c.length;j++){const k=c[j];let x=null;
+    if(side>0?k.l<=sl:k.h>=sl)x=side>0?Math.min(sl,k.o):Math.max(sl,k.o);
+    else if(side>0?k.h>=tp:k.l<=tp)x=tp;
+    if(x!==null)return{r:(side*(x-e)-0.0007*(e+x))/risk,j,e}}
+  return null}
+function sim(c,d,F,p,from,to){
+  const part=c.slice(0,to);let i=from,n=0,w=0,total=0,peak=0,dd=0;
+  while(i<to-1){const s=decide(F[i],p,d,i,c);if(!s.side){i++;continue}
+    const t=trade(part,i,s.side,p.atrK*d.atr[i],p.rr);if(!t)break;
+    n++;if(t.r>0)w++;total+=t.r;peak=Math.max(peak,total);dd=Math.max(dd,peak-total);i=t.j+1}
+  return{n,win:n?w/n:0,total,dd}}
+/* 60% تدريب، 20% تحقق (قرار الاعتماد)، 20% فحص لا يدخل في القرار */
+function splits(len){const a=210,n=len-a;return{a,b:a+Math.floor(n*.6),c:a+Math.floor(n*.8),z:len}}
+function mutate(p,keys){const pick=a=>a[Math.random()*a.length|0],q={...p,w:{...p.w}};
+  if(Math.random()<.5)q.th=pick([35,40,45,50,55,60,65,70]);
+  if(Math.random()<.4)q.atrK=pick([1,1.5,2,2.5,3]);
+  if(Math.random()<.4)q.rr=pick([1,1.5,2,2.5,3]);
+  if(Math.random()<.3)q.trend=!q.trend;
+  for(let i=0;i<3;i++)if(keys.length)q.w[pick(keys)]=pick([0,.5,.75,1,1.25,1.5,2]);
+  return q}
+async function optimize(c,d,F,mode,current,hint,rounds=600){
+  const S=splits(c.length),set=new Set();for(let i=S.a;i<S.b;i++)for(const x of F[i])set.add(x.t);
+  const keys=[...set],fit=r=>r.n<20?-1e9:r.total-0.5*r.dd;
+  const seeds=[current,base(mode),{...current,w:{...current.w,...hint}}];
+  let top=seeds.map(p=>({p,f:fit(sim(c,d,F,p,S.a,S.b))}));
+  for(let k=0;k<rounds;k++){
+    top.sort((x,y)=>y.f-x.f);top=top.slice(0,12);
+    const p=mutate(top[Math.random()*top.length|0].p,keys);top.push({p,f:fit(sim(c,d,F,p,S.a,S.b))});
+    if(k%50===0)await new Promise(r=>setTimeout(r))}
+  top.sort((x,y)=>y.f-x.f);
+  const best=top[0].p,old=sim(c,d,F,current,S.b,S.c),neu=sim(c,d,F,best,S.b,S.c);
+  const adopted=top[0].f>0&&neu.n>=8&&neu.total>0&&neu.total>old.total;
+  const p=adopted?best:current;
+  return{p,adopted,test:sim(c,d,F,p,S.c,S.z)}}
 </script>
 
 <script>
 const $=id=>document.getElementById(id);
-let mode='day',C=[],D=null,sig=null,seq=0;
+let mode='day',C=[],D=null,F=null,sig=null,seq=0,busy=false,memo={};
+const KEY='btc-learn-v1';
+let DB={};try{DB=JSON.parse(localStorage.getItem(KEY))||{}}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){$('status').textContent='تعذر الحفظ على الجهاز'}};
+const key=()=>mode+'_'+$('tf').value;
+const slot=(k=key())=>DB[k]||(DB[k]={p:base(k.split('_')[0]),at:0,test:null,j:[],hint:{},since:0});
+const proven=s=>s.test&&s.test.n>=8&&s.test.total>0;
+/* إيقاف مؤقت إذا خسرت آخر 10 إشارات فعلية أكثر من 3R */
+const paused=s=>{const d=s.j.filter(t=>t.r!==null&&t.t>s.since).slice(-10);return d.length>=5&&d.reduce((a,t)=>a+t.r,0)<=-3};
+function resolve(s){
+  let changed=false;
+  for(const t of s.j){if(t.r!==null)continue;
+    const i=C.findIndex(k=>k.t===t.t);
+    if(i<0){if(C.length&&t.t<C[0].t){t.r=0;t.lost=true;changed=true}continue}
+    const x=trade(C,i,t.side,t.risk,t.rr);if(!x)continue;
+    t.r=+x.r.toFixed(2);changed=true;
+    for(const f of t.f)s.hint[f]=Math.max(.25,Math.min(2,(s.hint[f]??1)*(t.r>0?1.1:.9)))}
+  if(changed)save()}
+function showLearn(){
+  const s=slot(),p=s.p,done=s.j.filter(t=>t.r!==null&&!t.lost),tot=done.reduce((a,t)=>a+t.r,0);
+  $('learnInfo').textContent=(s.at?`آخر تعلّم: ${new Date(s.at).toLocaleString('en-GB')}`:'لم يتعلّم بعد')+` · الإعدادات: الحد ${p.th}، الوقف ${p.atrK}×ATR، الهدف ${p.rr}R${p.trend?'، مع الاتجاه فقط':''}`;
+  $('jsum').textContent=done.length?`${done.length} صفقة منتهية · رابحة ${Math.round(done.filter(t=>t.r>0).length/done.length*100)}% · الصافي ${tot.toFixed(1)}R`:'لا توجد صفقات منتهية بعد. تُسجّل الإشارات والتطبيق مفتوح.';
+  $('journal').innerHTML=s.j.slice(-8).reverse().map(t=>`<li><span>${t.side>0?'شراء':'بيع'} · <span dir="ltr">${new Date(t.t).toLocaleString('en-GB',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</span></span><b class="${t.r>0?'up':t.r<0?'dn':''}" dir="ltr">${t.lost?'?':t.r===null?'…':t.r+'R'}</b></li>`).join('');
+  const el=$('trust');
+  el.textContent=paused(s)?'⛔ الإشارات متوقفة: خسائر متتالية فعلية':proven(s)?'نتيجة موجبة على آخر فترة فحص (ليست ضماناً)':'⚠️ استراتيجية غير مثبتة: لا تتداول بمال حقيقي';
+  el.className=paused(s)||!proven(s)?'dn':'up'}
+const stats=(t,r)=>`<p class="mut">${t}</p><div class="grid"><div class="box"><span class="mut">صفقات / رابحة</span><b>${r.n} / ${(r.win*100).toFixed(0)}%</b></div><div class="box"><span class="mut">الصافي / أقصى تراجع</span><b class="${r.total>0?'up':'dn'}">${r.total.toFixed(1)}R / ${r.dd.toFixed(1)}R</b></div></div>`;
+async function learn(){
+  if(busy||C.length<800){if(!busy)$('btout').textContent='البيانات غير كافية للتعلّم.';return}
+  busy=true;$('learn').disabled=true;$('btout').textContent='يتعلّم الآن…';
+  const k=key(),m=mode,s=slot(k);
+  try{const o=await optimize(C,D,F,m,s.p,s.hint);
+    if(paused(s))s.since=o.adopted?Date.now():s.since;
+    s.p=o.p;s.test=o.test;s.at=Date.now();save();
+    if(k===key())$('btout').innerHTML=`<p>${o.adopted?'✅ اعتمد إعدادات جديدة':'↔️ لم يجد تحسّناً مؤكداً، أبقى الإعدادات'}</p>`+stats('فترة الفحص (آخر 20%، لم تدخل في الاختيار):',o.test)}
+  finally{busy=false;$('learn').disabled=false}
+  load()}
 const fmt=n=>n.toLocaleString('en-US',{maximumFractionDigits:1});
 async function get(u){const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),10000);
   try{const r=await fetch(u,{signal:ctl.signal});if(!r.ok)throw new Error(r.status);return await r.json()}finally{clearTimeout(t)}}
 async function fromBinance(tf){
   const B='https://fapi.binance.com';
-  const raw=await get(`${B}/fapi/v1/klines?symbol=BTCUSDT&interval=${tf}&limit=1500`);
+  const url=`${B}/fapi/v1/klines?symbol=BTCUSDT&interval=${tf}&limit=1500`;let raw=await get(url);
+  const k=tf+'|b';if(!memo[k]){let old=[],first=raw[0][0];
+    try{for(let n=0;n<2;n++){const p=await get(url+'&endTime='+(first-1));if(!p.length)break;old=p.concat(old);first=p[0][0]}}catch(e){}
+    memo[k]=old}
+  raw=memo[k].filter(a=>a[0]<raw[0][0]).concat(raw);
   const c=raw.map(a=>({t:a[0],o:+a[1],h:+a[2],l:+a[3],c:+a[4],v:+a[5],end:a[6]}));
   let funding=null,oi=null,px=null;
   try{funding=+(await get(`${B}/fapi/v1/premiumIndex?symbol=BTCUSDT`)).lastFundingRate}catch(e){}
@@ -203,19 +298,29 @@ async function load(){
   const live=r.c[r.c.length-1].c;
   C=r.c.filter(k=>k.end<Date.now()); /* الإشارة من الشموع المغلقة فقط */
   if(C.length<210){clear('البيانات غير كافية');return}
-  D=indicators(C);const i=C.length-1;sig=evaluate(C,D,i,m,r);
+  D=indicators(C);const i=C.length-1;F=features(C,D,m);
+  const st=slot();resolve(st);
+  sig=evaluate(C,D,i,m,r);
+  const base_=F[i],live_=sig.reasons.slice(base_.length),extra=live_.reduce((a,x)=>a+x.w,0);
+  Object.assign(sig,decide(base_,st.p,D,i,C,extra));
+  sig.reasons=base_.map(x=>({...x,w:Math.round(x.w*(st.p.w[x.t]??1))})).concat(live_);
+  if(paused(st))sig.side=0;
+  if(sig.side&&!st.j.some(t=>t.r===null)&&!st.j.some(t=>t.t===C[i].t)){
+    st.j.push({t:C[i].t,side:sig.side,risk:st.p.atrK*sig.atr,rr:st.p.rr,r:null,f:base_.filter(x=>Math.sign(x.w)===sig.side).map(x=>x.t)});
+    st.j=st.j.slice(-200);save()}
   const s=sig.side,el=$('side');
   el.textContent=s>0?'🟢 شراء (Long)':s<0?'🔴 بيع (Short)':'⏸️ انتظار';el.className=s>0?'up':s<0?'dn':'';
-  $('score').textContent=`درجة توافق المؤشرات: ${sig.score} من ±100 (الحد ${MODES[m].th}) · ليست نسبة نجاح`;
+  $('score').textContent=`درجة توافق المؤشرات: ${sig.score} من ±100 (الحد ${st.p.th}) · ليست نسبة نجاح`;
   $('price').textContent=fmt(live);
-  if(s){const e=live,R=MODES[m].atrK*sig.atr;sig.entry=e;sig.stop=e-s*R;
-    $('entry').textContent=fmt(e);$('sl').textContent=fmt(sig.stop);$('tp').textContent=fmt(e+s*R)+' / '+fmt(e+2*s*R)}
+  if(s){const e=live,R=st.p.atrK*sig.atr;sig.entry=e;sig.stop=e-s*R;
+    $('entry').textContent=fmt(e);$('sl').textContent=fmt(sig.stop);$('tp').textContent=fmt(e+s*R)+' / '+fmt(e+st.p.rr*s*R)}
   else for(const id of ['entry','sl','tp'])$(id).textContent='—';
   $('reasons').innerHTML=sig.reasons.map(x=>`<li><span>${x.t}</span><b class="${x.w>0?'up':'dn'}" dir="ltr">${x.w>0?'+':''}${x.w}</b></li>`).join('')||'<li>لا توجد عوامل واضحة</li>';
   $('funding').textContent=r.funding===null?'غير متاح':(r.funding*100).toFixed(4)+'%';
   $('oi').textContent=r.oi===null?'غير متاح':(r.oi*100).toFixed(2)+'%';
   $('status').textContent=`${r.src} · ${new Date().toLocaleTimeString('en-GB')}`;
-  draw();calc()}
+  draw();calc();showLearn();
+  if(!busy&&(Date.now()-st.at>12*36e5||(paused(st)&&Date.now()-st.at>36e5)))learn()}
 function draw(){
   if(!C.length)return;const cv=$('chart'),W=cv.clientWidth,H=280,x=cv.getContext('2d'),q=devicePixelRatio||1;
   cv.width=W*q;cv.height=H*q;x.scale(q,q);
@@ -243,9 +348,16 @@ $('tabs').onclick=e=>{if(e.target.dataset.m)setMode(e.target.dataset.m)};
 $('tf').onchange=()=>{$('btout').textContent='';load()};
 $('refresh').onclick=load;
 for(const id of ['bal','risk','lev'])$(id).oninput=calc;
-$('bt').onclick=()=>{if(C.length<260){$('btout').textContent='لا توجد بيانات كافية بعد.';return}
-  const r=backtest(C,D,mode);
-  $('btout').innerHTML=r.n?`<div class="grid"><div class="box"><span class="mut">عدد الصفقات</span><b>${r.n}</b></div><div class="box"><span class="mut">نسبة الرابحة</span><b>${(r.win*100).toFixed(1)}%</b></div><div class="box"><span class="mut">صافي النتيجة</span><b class="${r.total>0?'up':'dn'}">${r.total.toFixed(1)} R</b></div><div class="box"><span class="mut">أقصى تراجع</span><b>${r.dd.toFixed(1)} R</b></div></div><p class="mut">على ${C.length} شمعة ${$('tf').value}. الوحدة R = مبلغ المخاطرة بالصفقة. يشمل العمولة والانزلاق، ولا يشمل التمويل ولا العقود المفتوحة. الهدف 2R. أداء الماضي لا يضمن المستقبل.</p>`:'لم تظهر أي صفقة في هذه الفترة.'};
+$('bt').onclick=()=>{if(!F||C.length<800){$('btout').textContent='لا توجد بيانات كافية بعد.';return}
+  const S=splits(C.length),p=slot().p;
+  $('btout').innerHTML=stats(`كل الفترة (${C.length} شمعة، تشمل فترة التدريب فتبدو أفضل من الواقع):`,sim(C,D,F,p,S.a,S.z))+stats('فترة الفحص فقط (الأقرب للواقع):',sim(C,D,F,p,S.c,S.z))};
+$('learn').onclick=learn;
+$('reset').onclick=()=>{if(confirm('مسح تعلّم وسجل هذا الإطار؟')){delete DB[key()];save();$('btout').textContent='';load()}};
+$('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(DB)],{type:'application/json'}));a.download='btc-learning.json';a.click()};
+$('imp').onclick=()=>$('file').click();
+$('file').onchange=async e=>{try{const o=JSON.parse(await e.target.files[0].text());
+  for(const v of Object.values(o))if(!v.p||!v.p.w||!Array.isArray(v.j)||!v.j.every(t=>[t.t,t.side,t.risk,t.rr].every(Number.isFinite)&&(t.r===null||Number.isFinite(t.r))&&Array.isArray(t.f)))throw 0;
+  DB=o;save();load()}catch(x){alert('ملف غير صالح')}e.target.value=''};
 addEventListener('resize',draw);
 setInterval(()=>{if(!document.hidden)load()},30000);
 setMode('day');
