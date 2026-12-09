@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>محلل بيتكوين فيوتشر</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--tx:#e6edf3;--mut:#8b949e;--up:#2ea043;--dn:#f85149;--ac:#f7931a}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--tx);font:15px/1.7 system-ui,"Segoe UI",Tahoma,sans-serif;padding:12px 16px;max-width:720px;margin:auto}
+h1{font-size:20px}h2{font-size:16px;margin-bottom:8px;color:var(--ac)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+button,select,input{font:inherit;color:var(--tx);background:#21262d;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+button{cursor:pointer}.tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:12px}
+.tabs button.on{background:var(--ac);color:#000;border-color:var(--ac);font-weight:700}
+.mut{color:var(--mut);font-size:13px}.up{color:var(--up)}.dn{color:var(--dn)}
+#side{font-size:30px;font-weight:800;text-align:center}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.box{background:#0d1117;border-radius:8px;padding:8px;text-align:center}
+.box b{display:block;direction:ltr}
+ul{list-style:none}li{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line);padding:4px 0}
+canvas{width:100%;height:280px;display:block;direction:ltr}
+label{display:block;font-size:13px;color:var(--mut)}label input{width:100%;color:var(--tx)}
+.warn{border-color:#9e6a03;background:#2b2111}
+a{color:#58a6ff}
+</style>
+</head>
+<body>
+<div class="row"><h1>₿ محلل بيتكوين فيوتشر</h1><span class="mut">BTCUSDT دائم</span></div>
+<div class="tabs" id="tabs">
+  <button data-m="scalp">سكالبينج</button><button data-m="day" class="on">يومي</button><button data-m="swing">سوينغ</button>
+</div>
+<div class="row" style="margin-top:8px">
+  <select id="tf" aria-label="الإطار الزمني"></select>
+  <button id="refresh">تحديث</button>
+  <span class="mut" id="status">جارٍ التحميل…</span>
+</div>
+
+<div class="card">
+  <div id="side">…</div>
+  <div class="mut" style="text-align:center" id="score"></div>
+  <div class="grid" style="margin-top:8px">
+    <div class="box"><span class="mut">آخر سعر</span><b id="price">—</b></div>
+    <div class="box"><span class="mut">الدخول</span><b id="entry">—</b></div>
+    <div class="box"><span class="mut">وقف الخسارة</span><b id="sl" class="dn">—</b></div>
+    <div class="box"><span class="mut">الهدف 1 / الهدف 2</span><b id="tp" class="up">—</b></div>
+  </div>
+</div>
+
+<div class="card"><h2>أسباب الإشارة</h2><ul id="reasons"></ul></div>
+
+<div class="card"><h2>الشارت</h2><canvas id="chart"></canvas>
+<div class="mut">برتقالي: متوسط سريع · أزرق: متوسط بطيء · خطان متقطعان: دعم ومقاومة</div></div>
+
+<div class="card"><h2>بيانات الفيوتشر</h2>
+  <div class="grid">
+    <div class="box"><span class="mut">معدل التمويل</span><b id="funding">—</b></div>
+    <div class="box"><span class="mut">تغير العقود المفتوحة</span><b id="oi">—</b></div>
+  </div>
+  <p class="mut">خريطة التصفية الحقيقية غير مدمجة: <a href="https://www.coinglass.com" target="_blank" rel="noopener">راجعها في CoinGlass</a></p>
+</div>
+
+<div class="card"><h2>حاسبة المخاطرة</h2>
+  <div class="grid">
+    <label>رأس المال USDT<input id="bal" type="number" inputmode="decimal" value="1000"></label>
+    <label>المخاطرة بالصفقة %<input id="risk" type="number" inputmode="decimal" value="1"></label>
+    <label>الرافعة<input id="lev" type="number" inputmode="decimal" value="3"></label>
+  </div>
+  <p id="calc" style="margin-top:8px"></p>
+</div>
+
+<div class="card"><h2>اختبار الاستراتيجية على الماضي</h2>
+  <button id="bt">شغّل الاختبار</button>
+  <div id="btout" style="margin-top:8px"></div>
+</div>
+
+<div class="card warn">⚠️ هذه أداة تعليمية وليست نصيحة مالية. الإشارة ليست ضماناً، وتداول الفيوتشر قد يخسرك كامل الهامش. جرّب على حساب تجريبي أولاً.</div>
+
+<script id="engine">
+const MODES={
+  scalp:{tfs:['1m','5m','15m'],def:'5m',th:55,atrK:1.5},
+  day:{tfs:['15m','30m','1h'],def:'15m',th:50,atrK:1.5},
+  swing:{tfs:['4h','1d'],def:'4h',th:50,atrK:2}
+};
+function ema(v,p){const o=Array(v.length).fill(null);if(v.length<p)return o;let s=0;for(let i=0;i<p;i++)s+=v[i];o[p-1]=s/p;const k=2/(p+1);for(let i=p;i<v.length;i++)o[i]=v[i]*k+o[i-1]*(1-k);return o}
+function rsi(v,p=14){const o=Array(v.length).fill(null);let g=0,l=0;for(let i=1;i<v.length;i++){const d=v[i]-v[i-1],u=Math.max(d,0),w=Math.max(-d,0);if(i<=p){g+=u/p;l+=w/p}else{g=(g*(p-1)+u)/p;l=(l*(p-1)+w)/p}if(i>=p)o[i]=l===0?(g===0?50:100):100-100/(1+g/l)}return o}
+function atr(c,p=14){const o=Array(c.length).fill(null);let a=0;for(let i=1;i<c.length;i++){const tr=Math.max(c[i].h-c[i].l,Math.abs(c[i].h-c[i-1].c),Math.abs(c[i].l-c[i-1].c));if(i<=p)a+=tr/p;else a=(a*(p-1)+tr)/p;if(i>=p)o[i]=a}return o}
+function boll(v,p=20,m=2){return v.map((_,i)=>{if(i<p-1)return null;const s=v.slice(i-p+1,i+1),mid=s.reduce((a,b)=>a+b,0)/p,sd=Math.sqrt(s.reduce((a,b)=>a+(b-mid)**2,0)/p);return{mid,up:mid+m*sd,lo:mid-m*sd}})}
+function vwap(c){let pv=0,vv=0,day=null;return c.map(k=>{const d=Math.floor(k.t/864e5);if(d!==day){day=d;pv=0;vv=0}pv+=(k.h+k.l+k.c)/3*k.v;vv+=k.v;return vv?pv/vv:k.c})}
+function indicators(c){const cl=c.map(k=>k.c),vol=c.map(k=>k.v);
+  return{e9:ema(cl,9),e21:ema(cl,21),e50:ema(cl,50),e200:ema(cl,200),rsi:rsi(cl),atr:atr(c),bb:boll(cl),vwap:vwap(c),
+  vavg:vol.map((_,i)=>i<20?null:vol.slice(i-20,i).reduce((a,b)=>a+b,0)/20)}}
+/* دعم ومقاومة من قمم وقيعان مؤكدة فقط (بدون النظر للمستقبل) */
+function levels(c,i){let sup=null,res=null;const px=c[i].c;
+  for(let j=i-3;j>=Math.max(3,i-120);j--){let hi=true,lo=true;
+    for(let k=j-3;k<=j+3;k++){if(c[k].h>c[j].h)hi=false;if(c[k].l<c[j].l)lo=false}
+    for(const [ok,p] of [[hi,c[j].h],[lo,c[j].l]]){if(!ok)continue;if(p<px&&(sup===null||p>sup))sup=p;if(p>px&&(res===null||p<res))res=p}}
+  return{sup,res}}
+function pattern(c,i){const a=c[i-1],b=c[i],body=Math.abs(b.c-b.o),up=b.h-Math.max(b.o,b.c),dn=Math.min(b.o,b.c)-b.l;
+  if(a.c<a.o&&b.c>b.o&&b.c>=a.o&&b.o<=a.c)return[1,'ابتلاع شرائي'];
+  if(a.c>a.o&&b.c<b.o&&b.c<=a.o&&b.o>=a.c)return[-1,'ابتلاع بيعي'];
+  if(body>0&&dn>2*body&&up<body)return[1,'شمعة مطرقة'];
+  if(body>0&&up>2*body&&dn<body)return[-1,'شمعة شهاب'];
+  return[0,'']}
+function evaluate(c,d,i,mode,fut){
+  const k=c[i],p=c[i-1],M=MODES[mode],r=[];const add=(w,t)=>r.push({w,t});
+  const {sup,res}=levels(c,i),A=d.atr[i],[pd,pn]=pattern(c,i);
+  const nearS=sup!==null&&k.c-sup<=A,nearR=res!==null&&res-k.c<=A;
+  const bigVol=k.v>1.2*d.vavg[i],dir=Math.sign(k.c-k.o);
+  if(mode==='scalp'){
+    add(d.e9[i]>d.e21[i]?25:-25,d.e9[i]>d.e21[i]?'EMA 9 فوق EMA 21':'EMA 9 تحت EMA 21');
+    add(k.c>d.vwap[i]?25:-25,k.c>d.vwap[i]?'السعر فوق VWAP':'السعر تحت VWAP');
+    if(p.c<=d.e9[i-1]&&k.c>d.e9[i])add(15,'اختراق المتوسط للأعلى');
+    if(p.c>=d.e9[i-1]&&k.c<d.e9[i])add(-15,'كسر المتوسط للأسفل');
+    if(bigVol&&dir)add(15*dir,'حجم تداول مرتفع يؤكد الشمعة');
+    if(pd)add(10*pd,pn);
+    if(nearS)add(10,'قريب من دعم');if(nearR)add(-10,'قريب من مقاومة');
+  }else if(mode==='day'){
+    const b=d.bb[i];
+    if(k.l<=b.lo&&k.c>b.lo)add(30,'ارتداد من الحد السفلي لبولنجر');
+    if(k.h>=b.up&&k.c<b.up)add(-30,'ارتداد من الحد العلوي لبولنجر');
+    if(d.rsi[i]<35)add(25,'RSI في منطقة تشبع بيعي');
+    if(d.rsi[i]>65)add(-25,'RSI في منطقة تشبع شرائي');
+    if(bigVol&&dir)add(15*dir,'حجم تداول مرتفع');
+    if(pd)add(15*pd,pn);
+    if(nearS)add(15,'قريب من دعم');if(nearR)add(-15,'قريب من مقاومة');
+    if(d.e200[i]!==null)add(d.e50[i]>d.e200[i]?10:-10,d.e50[i]>d.e200[i]?'الاتجاه العام صاعد':'الاتجاه العام هابط');
+  }else{
+    add(d.e50[i]>d.e200[i]?30:-30,d.e50[i]>d.e200[i]?'EMA 50 فوق EMA 200':'EMA 50 تحت EMA 200');
+    add(k.c>d.e50[i]?15:-15,k.c>d.e50[i]?'السعر فوق EMA 50':'السعر تحت EMA 50');
+    if(nearS)add(20,'قريب من دعم');if(nearR)add(-20,'قريب من مقاومة');
+    if(d.rsi[i]<35)add(10,'RSI منخفض');if(d.rsi[i]>65)add(-10,'RSI مرتفع');
+    if(pd)add(10*pd,pn);
+  }
+  if(fut){
+    const f=fut.funding;
+    if(f!==null&&f>0.0005)add(-15,'تمويل موجب مرتفع: خطر تصفية المشترين');
+    if(f!==null&&f<-0.0002)add(15,'تمويل سالب: خطر تصفية البائعين');
+    if(fut.oi!==null&&fut.px!==null&&Math.abs(fut.oi)>0.005){
+      const u=fut.px>0,o=fut.oi>0;
+      if(u&&o)add(10,'السعر والعقود المفتوحة يرتفعان');
+      if(u&&!o)add(-5,'صعود ضعيف: العقود المفتوحة تنخفض');
+      if(!u&&o)add(-10,'هبوط مع دخول عقود جديدة');
+      if(!u&&!o)add(5,'هبوط يفقد زخمه');
+    }
+  }
+  const score=Math.max(-100,Math.min(100,r.reduce((s,x)=>s+x.w,0)));
+  const side=score>=M.th?1:score<=-M.th?-1:0;
+  return{score,side,reasons:r,sup,res,atr:A}}
+function backtest(c,d,mode){
+  const M=MODES[mode],cost=0.0007; /* عمولة 0.05% + انزلاق 0.02% لكل طرف */
+  const tr=[];let i=210;
+  while(i<c.length-1){
+    const s=evaluate(c,d,i,mode,null);if(!s.side){i++;continue}
+    const side=s.side,e=c[i+1].o,risk=M.atrK*s.atr,sl=e-side*risk,tp=e+side*2*risk;
+    let x=null,j=i+1;
+    for(;j<c.length;j++){const k=c[j];
+      if(side>0?k.l<=sl:k.h>=sl){x=side>0?Math.min(sl,k.o):Math.max(sl,k.o);break}
+      if(side>0?k.h>=tp:k.l<=tp){x=tp;break}}
+    if(x===null)break;
+    tr.push((side*(x-e)-cost*(e+x))/risk);i=j+1;
+  }
+  let eq=0,peak=0,dd=0;for(const t of tr){eq+=t;peak=Math.max(peak,eq);dd=Math.max(dd,peak-eq)}
+  return{n:tr.length,win:tr.length?tr.filter(t=>t>0).length/tr.length:0,total:eq,dd}}
+</script>
+
+<script>
+const $=id=>document.getElementById(id);
+let mode='day',C=[],D=null,sig=null,seq=0;
+const fmt=n=>n.toLocaleString('en-US',{maximumFractionDigits:1});
+async function get(u){const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),10000);
+  try{const r=await fetch(u,{signal:ctl.signal});if(!r.ok)throw new Error(r.status);return await r.json()}finally{clearTimeout(t)}}
+async function fromBinance(tf){
+  const B='https://fapi.binance.com';
+  const raw=await get(`${B}/fapi/v1/klines?symbol=BTCUSDT&interval=${tf}&limit=1500`);
+  const c=raw.map(a=>({t:a[0],o:+a[1],h:+a[2],l:+a[3],c:+a[4],v:+a[5],end:a[6]}));
+  let funding=null,oi=null,px=null;
+  try{funding=+(await get(`${B}/fapi/v1/premiumIndex?symbol=BTCUSDT`)).lastFundingRate}catch(e){}
+  try{const p=tf==='1m'?'5m':tf;const h=await get(`${B}/futures/data/openInterestHist?symbol=BTCUSDT&period=${p}&limit=13`);
+    const a=h[0],b=h[h.length-1];oi=b.sumOpenInterest/a.sumOpenInterest-1;
+    px=(b.sumOpenInterestValue/b.sumOpenInterest)/(a.sumOpenInterestValue/a.sumOpenInterest)-1}catch(e){}
+  return{c,funding,oi,px,src:'Binance'}}
+async function fromBybit(tf){
+  const B='https://api.bybit.com/v5/market';
+  const iv={'1m':'1','5m':'5','15m':'15','30m':'30','1h':'60','4h':'240','1d':'D'}[tf];
+  const ms={'1m':6e4,'5m':3e5,'15m':9e5,'30m':18e5,'1h':36e5,'4h':144e5,'1d':864e5}[tf];
+  const j=await get(`${B}/kline?category=linear&symbol=BTCUSDT&interval=${iv}&limit=1000`);
+  const c=j.result.list.reverse().map(a=>({t:+a[0],o:+a[1],h:+a[2],l:+a[3],c:+a[4],v:+a[5],end:+a[0]+ms-1}));
+  let funding=null,oi=null,px=null;
+  try{funding=+(await get(`${B}/tickers?category=linear&symbol=BTCUSDT`)).result.list[0].fundingRate}catch(e){}
+  try{const it={'1m':'5min','5m':'5min','15m':'15min','30m':'30min','1h':'1h','4h':'4h','1d':'1d'}[tf];
+    const l=(await get(`${B}/open-interest?category=linear&symbol=BTCUSDT&intervalTime=${it}&limit=13`)).result.list;
+    oi=l[0].openInterest/l[l.length-1].openInterest-1;px=c[c.length-1].c/c[Math.max(0,c.length-13)].c-1}catch(e){}
+  return{c,funding,oi,px,src:'Bybit'}}
+function clear(msg){sig=null;C=[];$('side').textContent='لا توجد بيانات';$('side').className='';$('score').textContent=msg;
+  for(const id of ['price','entry','sl','tp','funding','oi'])$(id).textContent='—';
+  $('reasons').innerHTML='';$('calc').textContent='';const g=$('chart');g.width=g.width}
+async function load(){
+  const my=++seq,tf=$('tf').value,m=mode;$('status').textContent='جارٍ التحديث…';
+  let r;try{r=await fromBinance(tf)}catch(e){try{r=await fromBybit(tf)}catch(e2){if(my===seq){clear('تعذر الاتصال بـ Binance و Bybit، تحقق من الإنترنت');$('status').textContent='خطأ'}return}}
+  if(my!==seq)return;
+  const live=r.c[r.c.length-1].c;
+  C=r.c.filter(k=>k.end<Date.now()); /* الإشارة من الشموع المغلقة فقط */
+  if(C.length<210){clear('البيانات غير كافية');return}
+  D=indicators(C);const i=C.length-1;sig=evaluate(C,D,i,m,r);
+  const s=sig.side,el=$('side');
+  el.textContent=s>0?'🟢 شراء (Long)':s<0?'🔴 بيع (Short)':'⏸️ انتظار';el.className=s>0?'up':s<0?'dn':'';
+  $('score').textContent=`درجة توافق المؤشرات: ${sig.score} من ±100 (الحد ${MODES[m].th}) · ليست نسبة نجاح`;
+  $('price').textContent=fmt(live);
+  if(s){const e=live,R=MODES[m].atrK*sig.atr;sig.entry=e;sig.stop=e-s*R;
+    $('entry').textContent=fmt(e);$('sl').textContent=fmt(sig.stop);$('tp').textContent=fmt(e+s*R)+' / '+fmt(e+2*s*R)}
+  else for(const id of ['entry','sl','tp'])$(id).textContent='—';
+  $('reasons').innerHTML=sig.reasons.map(x=>`<li><span>${x.t}</span><b class="${x.w>0?'up':'dn'}" dir="ltr">${x.w>0?'+':''}${x.w}</b></li>`).join('')||'<li>لا توجد عوامل واضحة</li>';
+  $('funding').textContent=r.funding===null?'غير متاح':(r.funding*100).toFixed(4)+'%';
+  $('oi').textContent=r.oi===null?'غير متاح':(r.oi*100).toFixed(2)+'%';
+  $('status').textContent=`${r.src} · ${new Date().toLocaleTimeString('en-GB')}`;
+  draw();calc()}
+function draw(){
+  if(!C.length)return;const cv=$('chart'),W=cv.clientWidth,H=280,x=cv.getContext('2d'),q=devicePixelRatio||1;
+  cv.width=W*q;cv.height=H*q;x.scale(q,q);
+  const n=Math.min(80,C.length),st=C.length-n,v=C.slice(st),hi=Math.max(...v.map(k=>k.h)),lo=Math.min(...v.map(k=>k.l));
+  const Y=p=>8+(hi-p)/(hi-lo||1)*(H-16),w=(W-56)/n;
+  v.forEach((k,i)=>{x.strokeStyle=x.fillStyle=k.c>=k.o?'#2ea043':'#f85149';const m=i*w+w/2;
+    x.beginPath();x.moveTo(m,Y(k.h));x.lineTo(m,Y(k.l));x.stroke();x.fillRect(i*w+1,Y(Math.max(k.o,k.c)),Math.max(1,w-2),Math.max(1,Math.abs(Y(k.o)-Y(k.c))))});
+  const line=(a,col)=>{x.strokeStyle=col;x.beginPath();for(let i=0;i<n;i++){const p=a[st+i];if(p!==null)x[i?'lineTo':'moveTo'](i*w+w/2,Y(p))}x.stroke()};
+  const sw=mode==='swing';line(sw?D.e50:D.e9,'#f7931a');line(sw?D.e200:D.e21,'#58a6ff');
+  x.setLineDash([4,4]);x.font='11px system-ui';
+  for(const p of [sig.sup,sig.res]){if(p===null||p<lo||p>hi)continue;x.strokeStyle=x.fillStyle='#8b949e';x.beginPath();x.moveTo(0,Y(p));x.lineTo(W-56,Y(p));x.stroke();x.fillText(fmt(p),W-52,Y(p)+4)}
+  x.setLineDash([])}
+function calc(){
+  const o=$('calc');if(!sig||!sig.side){o.textContent='تظهر الحسابات عند وجود إشارة شراء أو بيع.';return}
+  const b=+$('bal').value,rk=+$('risk').value/100,lv=+$('lev').value;
+  if(!(b>0&&rk>0&&rk<=1&&lv>=1)){o.textContent='أدخل أرقاماً صحيحة (الرافعة 1 أو أكثر).';return}
+  const dist=Math.abs(sig.entry-sig.stop),qty=Math.min(b*rk/dist,b*lv/sig.entry),notional=qty*sig.entry;
+  const liq=sig.entry*(1-sig.side*(1/lv-0.005));
+  const bad=lv>1&&(sig.side>0?liq>=sig.stop:liq<=sig.stop);
+  o.innerHTML=`حجم الصفقة: <b dir="ltr">${qty.toFixed(4)} BTC</b><br>الهامش المطلوب: <b dir="ltr">${(notional/lv).toFixed(2)} USDT</b><br>الخسارة عند الوقف (قبل العمولات): <b dir="ltr">${(qty*dist).toFixed(2)} USDT</b>`+
+  (lv>1?`<br>سعر التصفية التقريبي: <b dir="ltr">${fmt(liq)}</b>`:'')+(bad?'<br><b class="dn">⚠️ التصفية تحدث قبل وقف الخسارة، خفّض الرافعة.</b>':'')}
+function setMode(m){mode=m;for(const b of $('tabs').children)b.classList.toggle('on',b.dataset.m===m);
+  $('tf').innerHTML=MODES[m].tfs.map(t=>`<option ${t===MODES[m].def?'selected':''}>${t}</option>`).join('');$('btout').textContent='';load()}
+$('tabs').onclick=e=>{if(e.target.dataset.m)setMode(e.target.dataset.m)};
+$('tf').onchange=()=>{$('btout').textContent='';load()};
+$('refresh').onclick=load;
+for(const id of ['bal','risk','lev'])$(id).oninput=calc;
+$('bt').onclick=()=>{if(C.length<260){$('btout').textContent='لا توجد بيانات كافية بعد.';return}
+  const r=backtest(C,D,mode);
+  $('btout').innerHTML=r.n?`<div class="grid"><div class="box"><span class="mut">عدد الصفقات</span><b>${r.n}</b></div><div class="box"><span class="mut">نسبة الرابحة</span><b>${(r.win*100).toFixed(1)}%</b></div><div class="box"><span class="mut">صافي النتيجة</span><b class="${r.total>0?'up':'dn'}">${r.total.toFixed(1)} R</b></div><div class="box"><span class="mut">أقصى تراجع</span><b>${r.dd.toFixed(1)} R</b></div></div><p class="mut">على ${C.length} شمعة ${$('tf').value}. الوحدة R = مبلغ المخاطرة بالصفقة. يشمل العمولة والانزلاق، ولا يشمل التمويل ولا العقود المفتوحة. الهدف 2R. أداء الماضي لا يضمن المستقبل.</p>`:'لم تظهر أي صفقة في هذه الفترة.'};
+addEventListener('resize',draw);
+setInterval(()=>{if(!document.hidden)load()},30000);
+setMode('day');
+</script>
+</body>
+</html>
