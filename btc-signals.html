@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>إشارات شموع البيتكوين</title>
+<style>
+:root{--bg:#0f1318;--card:#181e26;--text:#e8edf2;--muted:#8b97a5;--up:#26a69a;--down:#ef5350;--flat:#d9a441}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--text);font-family:system-ui,Tahoma,sans-serif;line-height:1.6}
+main{max-width:760px;margin:auto}
+h1{font-size:1.3rem;margin:0 0 8px}h2{font-size:1.05rem;margin:20px 0 8px}
+.card{background:var(--card);border-radius:12px;padding:14px;margin-bottom:12px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.muted{color:var(--muted);font-size:.85rem}
+.price{font-size:1.8rem;font-weight:700;direction:ltr}
+button{background:var(--card);color:var(--text);border:1px solid #2c3643;border-radius:8px;padding:7px 14px;cursor:pointer}
+button.on{background:#f7931a;color:#111;border-color:#f7931a}
+canvas{width:100%;height:280px;display:block;direction:ltr}
+.up{border-inline-start:5px solid var(--up)}.down{border-inline-start:5px solid var(--down)}.flat{border-inline-start:5px solid var(--flat)}
+.tag{font-weight:700}
+select,input{background:var(--bg);color:var(--text);border:1px solid #2c3643;border-radius:8px;padding:7px;font:inherit;max-width:100%}
+input{width:110px}label{font-size:.85rem;color:var(--muted)}
+.levels{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0;text-align:center}
+.levels div{background:var(--bg);border-radius:8px;padding:6px}
+.levels span{display:block;font-size:.75rem;color:var(--muted)}.levels b{direction:ltr;display:block;font-size:.95rem}.up .tag{color:var(--up)}.down .tag{color:var(--down)}.flat .tag{color:var(--flat)}
+</style>
+</head>
+<body>
+<main>
+<h1>₿ إشارات الشموع اليابانية للبيتكوين <span class="muted">الإصدار 3</span></h1>
+<div class="row" id="frames" style="justify-content:flex-start"></div>
+<div class="card" style="margin-top:12px">
+  <div class="row"><span class="price" id="price">…</span><span class="muted" id="status">جارٍ التحميل</span></div>
+</div>
+<div class="card">
+  <div class="row">
+    <label>الهدف<br><select id="rr"><option value="1">مثل المخاطرة (1:1)</option><option value="1.5" selected>مرة ونصف (1:1.5)</option><option value="2">ضعف (1:2)</option></select></label>
+    <label>أقل عدد تأكيدات<br><select id="minScore"><option value="0">بدون فلترة</option><option value="1">1 من 4</option><option value="2" selected>2 من 4</option><option value="3">3 من 4</option><option value="4">4 من 4</option></select></label>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label>رأس المال $<br><input id="capital" type="number" min="0" value="1000"></label>
+    <label>المخاطرة بالصفقة %<br><input id="risk" type="number" min="0" step="0.5" value="1"></label>
+    <button id="sound">🔕 التنبيه الصوتي</button>
+  </div>
+</div>
+<h2>أداء الاستراتيجية تاريخيًا</h2>
+<div id="summary"></div>
+<h2>إشارة آخر شمعة مغلقة</h2>
+<div id="current"></div>
+<div class="card"><canvas id="chart"></canvas><div class="muted">▲ نمط صعودي · ▼ نمط هبوطي · آخر 60 شمعة</div></div>
+<h2>سجل الصفقات</h2>
+<div id="log"></div>
+<p class="muted"><b>طريقة الحساب:</b> الدخول عند إغلاق شمعة الإشارة (وفي الاختبار عند افتتاح الشمعة التالية). الوقف خلف قمة أو قاع النمط. الخروج عند الهدف أو الوقف أو بعد 24 شمعة. «R» هي مقدار المخاطرة في الصفقة الواحدة، والنتائج بعد خصم رسوم تقريبية 0.12%. إذا لُمس الوقف والهدف في الشمعة نفسها تُحسب خسارة.<br>
+<b>التأكيدات:</b> اتجاه الفريم الحالي (EMA 200)، واتجاه الفريم الأكبر (EMA 50)، ومؤشر RSI، وحجم التداول.<br>
+لا توجد أداة تتنبأ بالسعر بدقة. الأداء السابق لا يضمن المستقبل، وهذه ليست نصيحة مالية.</p>
+</main>
+
+<script>
+"use strict";
+const MAX_HOLD = 24;      // أقصى مدة للصفقة بالشموع
+const FEE = 0.0012;       // رسوم وانزلاق تقريبية للدخول والخروج معًا
+const HIGHER = {"15m":"1h","1h":"4h","4h":"1d","1d":"1w"};
+const FRAMES = {"15m":"15 دقيقة","1h":"ساعة","4h":"4 ساعات","1d":"يوم"};
+const HOSTS = ["https://data-api.binance.vision","https://api.binance.com"];
+
+// ---------- كشف الأنماط ----------
+const body = c => Math.abs(c.c - c.o);
+const range = c => c.h - c.l;
+const upper = c => c.h - Math.max(c.o, c.c);
+const lower = c => Math.min(c.o, c.c) - c.l;
+const bull = c => c.c > c.o;
+const bear = c => c.c < c.o;
+
+function avgBody(k, i){
+  const s = k.slice(Math.max(0, i - 14), i);
+  return s.reduce((a, c) => a + body(c), 0) / (s.length || 1);
+}
+// الاتجاه قبل بداية النمط: 1 صاعد، -1 هابط
+function trend(k, start){
+  if (start < 6) return 0;
+  return Math.sign(k[start - 1].c - k[start - 6].c);
+}
+
+function detect(k, i){
+  if (i < 15) return [];
+  const a = k[i-2], b = k[i-1], c = k[i], avg = avgBody(k, i), out = [];
+  const add = (ar, en, dir, why) => out.push({ar, en, dir, why});
+  const long = x => body(x) > avg;
+  const small = x => body(x) < avg * 0.6;
+  const t1 = trend(k, i), t2 = trend(k, i-1), t3 = trend(k, i-2);
+  if (range(c) === 0) return out;
+
+  const hammerShape = body(c) > range(c)*0.1 && lower(c) >= body(c)*2 && upper(c) <= range(c)*0.15;
+  const invShape = body(c) > range(c)*0.1 && upper(c) >= body(c)*2 && lower(c) <= range(c)*0.15;
+  if (hammerShape && t1 < 0) add("المطرقة","Hammer",1,"ظل سفلي طويل بعد هبوط: المشترون رفضوا الأسعار المنخفضة.");
+  if (hammerShape && t1 > 0) add("الرجل المشنوق","Hanging Man",-1,"ظل سفلي طويل بعد صعود: بداية ضغط بيعي.");
+  if (invShape && t1 < 0) add("المطرقة المقلوبة","Inverted Hammer",1,"محاولة صعود بعد هبوط، وتحتاج إلى تأكيد.");
+  if (invShape && t1 > 0) add("الشهاب","Shooting Star",-1,"ظل علوي طويل بعد صعود: رفض للأسعار المرتفعة.");
+  if (body(c) <= range(c)*0.1) add("دوجي","Doji",0,"الافتتاح قريب من الإغلاق: تردد في السوق.");
+  if (long(c) && body(c) >= range(c)*0.95)
+    bull(c) ? add("ماروبوزو صاعدة","Bullish Marubozu",1,"جسم طويل بلا ظلال تقريبًا: سيطرة للمشترين.")
+            : add("ماروبوزو هابطة","Bearish Marubozu",-1,"جسم طويل بلا ظلال تقريبًا: سيطرة للبائعين.");
+
+  if (t2 < 0 && bear(b) && bull(c) && c.o <= b.c && c.c >= b.o && body(c) > body(b))
+    add("الابتلاع الشرائي","Bullish Engulfing",1,"شمعة صاعدة ابتلعت جسم الشمعة الهابطة السابقة.");
+  if (t2 > 0 && bull(b) && bear(c) && c.o >= b.c && c.c <= b.o && body(c) > body(b))
+    add("الابتلاع البيعي","Bearish Engulfing",-1,"شمعة هابطة ابتلعت جسم الشمعة الصاعدة السابقة.");
+  if (t2 < 0 && bear(b) && long(b) && bull(c) && small(c) && c.o > b.c && c.c < b.o)
+    add("الحامل الصاعد","Bullish Harami",1,"جسم صغير داخل جسم هابط كبير: ضعف البائعين.");
+  if (t2 > 0 && bull(b) && long(b) && bear(c) && small(c) && c.o < b.c && c.c > b.o)
+    add("الحامل الهابط","Bearish Harami",-1,"جسم صغير داخل جسم صاعد كبير: ضعف المشترين.");
+  // سوق العملات يعمل 24 ساعة لذا الفجوات نادرة، فلا نشترطها
+  if (t2 < 0 && bear(b) && long(b) && bull(c) && c.o <= b.c && c.c > (b.o+b.c)/2 && c.c < b.o)
+    add("خط الاختراق","Piercing Line",1,"إغلاق فوق منتصف الشمعة الهابطة السابقة.");
+  if (t2 > 0 && bull(b) && long(b) && bear(c) && c.o >= b.c && c.c < (b.o+b.c)/2 && c.c > b.o)
+    add("الغيمة السوداء","Dark Cloud Cover",-1,"إغلاق تحت منتصف الشمعة الصاعدة السابقة.");
+
+  if (t3 < 0 && bear(a) && long(a) && small(b) && bull(c) && c.c > (a.o+a.c)/2)
+    add("نجمة الصباح","Morning Star",1,"ثلاث شموع تشير إلى انعكاس من هبوط إلى صعود.");
+  if (t3 > 0 && bull(a) && long(a) && small(b) && bear(c) && c.c < (a.o+a.c)/2)
+    add("نجمة المساء","Evening Star",-1,"ثلاث شموع تشير إلى انعكاس من صعود إلى هبوط.");
+  const strong = x => body(x) > range(x)*0.6 && body(x) > avg*0.8;
+  if ([a,b,c].every(x => bull(x) && strong(x)) && b.c > a.c && c.c > b.c)
+    add("الجنود الثلاثة البيض","Three White Soldiers",1,"ثلاث شموع صاعدة قوية متتالية.");
+  if ([a,b,c].every(x => bear(x) && strong(x)) && b.c < a.c && c.c < b.c)
+    add("الغربان الثلاثة السود","Three Black Crows",-1,"ثلاث شموع هابطة قوية متتالية.");
+  return out;
+}
+
+// ---------- المؤشرات ----------
+function ema(v, n){
+  const a = 2/(n+1), out = [v[0]];
+  for (let i = 1; i < v.length; i++) out.push(v[i]*a + out[i-1]*(1-a));
+  return out;
+}
+function rsi(k, n = 14){
+  const out = [50]; let g = 0, l = 0;
+  for (let i = 1; i < k.length; i++){
+    const d = k[i].c - k[i-1].c, m = Math.min(i, n);
+    g += (Math.max(d,0) - g)/m; l += (Math.max(-d,0) - l)/m;
+    out.push(g + l ? 100*g/(g+l) : 50);
+  }
+  return out;
+}
+function atr(k, n = 14){
+  const out = [range(k[0])];
+  for (let i = 1; i < k.length; i++){
+    const p = k[i-1].c, tr = Math.max(range(k[i]), Math.abs(k[i].h-p), Math.abs(k[i].l-p));
+    out.push(out[i-1] + (tr - out[i-1])/Math.min(i+1, n));
+  }
+  return out;
+}
+
+// ---------- الصفقات ----------
+function simulate(k, i, t){
+  if (i + 1 >= k.length) return {state:"open"};
+  const d = t.dir, fill = k[i+1].o;
+  if (d*(fill - t.stop) <= 0 || d*(t.target - fill) <= 0) return {state:"skip"};
+  const risk = Math.abs(fill - t.stop);
+  const done = (state, exit, j) => ({state, exit, j, r: (d*(exit - fill) - fill*FEE)/risk});
+  for (let j = i+1; j < k.length && j <= i + MAX_HOLD; j++){
+    const c = k[j];
+    if (d > 0 ? c.l <= t.stop : c.h >= t.stop)
+      return done("stop", d > 0 ? Math.min(t.stop, c.o) : Math.max(t.stop, c.o), j);
+    if (d > 0 ? c.h >= t.target : c.l <= t.target) return done("target", t.target, j);
+    if (j === i + MAX_HOLD) return done("time", c.c, j);
+  }
+  return {state:"open"};
+}
+
+// k: شموع مغلقة، big: شموع مغلقة من الفريم الأكبر
+function analyze(k, big, rr){
+  const closes = k.map(c => c.c), e200 = ema(closes, 200), R = rsi(k), A = atr(k);
+  const bigE = ema(big.map(c => c.c), 50);
+  const signals = []; let h = -1;
+  for (let i = 15; i < k.length; i++){
+    while (h + 1 < big.length && big[h+1].close <= k[i].close) h++;
+    if (i < 200 || h < 50) continue;
+    const patterns = detect(k, i);
+    const dir = Math.sign(patterns.reduce((a,p) => a + p.dir, 0));
+    if (!dir) continue;
+    const used = patterns.filter(p => p.dir === dir);
+    const c = k[i];
+    const vol = k.slice(i-20, i).reduce((a,x) => a + x.v, 0)/20;
+    const checks = [
+      ["اتجاه الفريم", dir*(c.c - e200[i]) > 0],
+      ["الفريم الأكبر", dir*(big[h].c - bigE[h]) > 0],
+      ["RSI " + Math.round(R[i]), dir > 0 ? R[i] < 55 : R[i] > 45],
+      ["حجم التداول", c.v > vol]
+    ];
+    const recent = k.slice(i-2, i+1);
+    const extreme = dir > 0 ? Math.min(...recent.map(x => x.l)) : Math.max(...recent.map(x => x.h));
+    let risk = Math.abs(c.c - (extreme - dir*0.2*A[i]));
+    risk = Math.min(3*A[i], Math.max(0.8*A[i], risk));
+    const t = {i, dir, patterns: used, checks, score: checks.filter(x => x[1]).length,
+               entry: c.c, stop: c.c - dir*risk, target: c.c + dir*risk*rr};
+    t.result = simulate(k, i, t);
+    signals.push(t);
+  }
+  return signals;
+}
+
+// صفقة واحدة مفتوحة في كل مرة، حتى لا تتكرر الحركة نفسها في الإحصاء
+function summarize(signals){
+  let busy = -1, n = 0, win = 0, sum = 0, run = 0, peak = 0, dd = 0;
+  for (const t of signals){
+    const x = t.result;
+    if (t.i < busy || x.r === undefined) continue;
+    busy = x.j; n++; sum += x.r; if (x.r > 0) win++;
+    run += x.r; peak = Math.max(peak, run); dd = Math.max(dd, peak - run);
+  }
+  return {n, win, sum, dd, avg: n ? sum/n : 0};
+}
+
+// ---------- العرض ----------
+const $ = id => document.getElementById(id);
+const money = v => "$" + v.toLocaleString("en-US", {maximumFractionDigits:2});
+const when = t => new Date(t).toLocaleString("ar-AE-u-nu-latn", {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit"});
+
+const num = (v, d = 2) => (v > 0 ? "+" : "") + v.toFixed(d);
+
+function outcome(t){
+  const x = t.result;
+  if (x.state === "open") return "⏳ الصفقة مفتوحة";
+  if (x.state === "skip") return "⛔ لم تُنفذ: افتتح السعر خارج المستويات";
+  const name = {target:"✅ تحقق الهدف", stop:"❌ ضُرب الوقف", time:"⌛ خروج بانتهاء المدة"}[x.state];
+  return `${name} عند <span dir="ltr">${money(x.exit)}</span> · <span dir="ltr">${num(x.r)}R</span>`;
+}
+
+function card(t, k, stats, status){
+  const cls = t.dir > 0 ? "up" : "down";
+  const strength = t.score >= 3 ? "قوية" : t.score === 2 ? "متوسطة" : "ضعيفة";
+  const names = t.patterns.map(p => {
+    const s = stats[p.en];
+    const hist = s && s.n ? `سجل النمط: ربح ${Math.round(100*s.win/s.n)}% من ${s.n} صفقة · المتوسط <span dir="ltr">${num(s.avg)}R</span>${s.n < 20 ? " · عينة صغيرة" : ""}` : "لا يوجد سجل سابق";
+    return `<div><b>${p.ar}</b> <span class="muted" dir="ltr">${p.en}</span></div><div>${p.why}</div><div class="muted">${hist}</div>`;
+  }).join("");
+  const cap = +$("capital").value, pct = +$("risk").value;
+  const qty = cap*pct/100 / (Math.abs(t.entry - t.stop) + t.entry*FEE);
+  const size = cap > 0 && pct > 0
+    ? `<div class="muted">حجم الصفقة: <span dir="ltr">${qty.toFixed(5)} BTC ≈ ${money(qty*t.entry)}</span> · أقصى خسارة تقريبية <span dir="ltr">${money(cap*pct/100)}</span>${qty*t.entry > cap ? " · ⚠️ يتجاوز رأس المال ويتطلب رافعة" : ""}</div>` : "";
+  return `<div class="card ${cls}">
+    <div class="row"><span class="tag">${t.dir > 0 ? "🟢 شراء (Long)" : "🔴 بيع (Short)"} · ${strength} ${t.score}/4</span><span class="muted">${when(k[t.i].close)}</span></div>
+    ${names}
+    <div class="levels">
+      <div><span>الدخول</span><b>${money(t.entry)}</b></div>
+      <div><span>الخروج بربح</span><b style="color:var(--up)">${money(t.target)}</b></div>
+      <div><span>وقف الخسارة</span><b style="color:var(--down)">${money(t.stop)}</b></div>
+    </div>
+    <div class="muted">${t.checks.map(c => (c[1] ? "✔️ " : "✖️ ") + c[0]).join(" · ")}</div>
+    ${size}
+    <div class="muted">${status}</div></div>`;
+}
+
+function draw(k){
+  const cv = $("chart"), r = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W*r; cv.height = H*r;
+  const g = cv.getContext("2d"); g.scale(r, r);
+  const first = Math.max(0, k.length - 60), view = k.slice(first);
+  const max = Math.max(...view.map(c => c.h)), min = Math.min(...view.map(c => c.l));
+  const y = v => 18 + (max - v) / (max - min || 1) * (H - 36);
+  const step = W / view.length;
+  view.forEach((c, n) => {
+    const x = n*step + step/2, col = c.c >= c.o ? "#26a69a" : "#ef5350";
+    g.strokeStyle = g.fillStyle = col;
+    g.beginPath(); g.moveTo(x, y(c.h)); g.lineTo(x, y(c.l)); g.stroke();
+    g.fillRect(x - step*0.35, y(Math.max(c.o,c.c)), step*0.7, Math.max(1, Math.abs(y(c.o)-y(c.c))));
+    const found = detect(k, first + n);
+    g.font = "10px sans-serif"; g.textAlign = "center";
+    if (found.some(p => p.dir > 0)){ g.fillStyle = "#26a69a"; g.fillText("▲", x, y(c.l)+12); }
+    if (found.some(p => p.dir < 0)){ g.fillStyle = "#ef5350"; g.fillText("▼", x, y(c.h)-4); }
+  });
+}
+
+let lastSeen = null, audio = null;
+function beep(){
+  if (!audio) return;
+  const o = audio.createOscillator(); o.connect(audio.destination);
+  o.frequency.value = 880; o.start(); o.stop(audio.currentTime + 0.35);
+  if (navigator.vibrate) navigator.vibrate(300);
+}
+
+function render({main, big}){
+  const now = Date.now(), price = main[main.length-1].c;
+  const k = main.filter(c => c.close < now);   // الشموع المغلقة فقط
+  const signals = analyze(k, big.filter(c => c.close < now), +$("rr").value);
+  const min = +$("minScore").value, last = k.length - 1;
+  const shown = signals.filter(t => t.score >= min);
+  $("price").textContent = money(price);
+
+  const stats = {};
+  for (const name of new Set(shown.flatMap(t => t.patterns.map(p => p.en))))
+    stats[name] = summarize(shown.filter(t => t.patterns.some(p => p.en === name)));
+
+  const all = summarize(shown), raw = summarize(signals);
+  const verdict = all.n < 30 ? ["flat","🟡 العينة أصغر من أن يُحكم عليها"]
+    : all.avg > 0.05 ? ["up","🟢 كانت رابحة على هذه البيانات"]
+    : ["down","🔴 لم تكن مجدية على هذه البيانات، فالأفضل عدم التداول بها على هذا الفريم"];
+  const line = s => s.n ? `${s.n} صفقة · ربح ${Math.round(100*s.win/s.n)}% · المتوسط <span dir="ltr">${num(s.avg)}R</span> · المجموع <span dir="ltr">${num(s.sum,1)}R</span> · أكبر تراجع <span dir="ltr">${s.dd.toFixed(1)}R</span>` : "لا توجد صفقات";
+  $("summary").innerHTML = `<div class="card ${verdict[0]}"><div class="tag">${verdict[1]}</div>
+    <div>بالفلترة: ${line(all)}</div><div class="muted">بدون فلترة: ${line(raw)}</div></div>`;
+
+  const t = shown.find(x => x.i === last);
+  if (t){
+    const moved = t.dir*(price - t.entry) / Math.abs(t.entry - t.stop);
+    const status = t.dir*(price - t.stop) <= 0 || t.dir*(price - t.target) >= 0
+      ? "⛔ وصل السعر الحالي إلى الوقف أو الهدف. لا تدخل."
+      : Math.abs(moved) > 0.25 ? "⚠️ ابتعد السعر الحالي عن سعر الدخول. لا تلاحقه." : "السعر الحالي قريب من سعر الدخول.";
+    $("current").innerHTML = card(t, k, stats, status);
+  } else {
+    const names = detect(k, last).map(p => p.ar).join("، ");
+    $("current").innerHTML = `<div class="card flat"><span class="tag">🟡 انتظر، لا يوجد دخول</span>
+      <div>${names ? "ظهر: " + names + "، لكنه لا يعطي اتجاهًا واضحًا أو لا يحقق التأكيدات المطلوبة." : "لا ينطبق أي نمط على آخر شمعة."}</div>
+      <div class="muted">${when(k[last].close)}</div></div>`;
+    const prev = shown[shown.length-1];
+    if (prev){
+      const x = prev.result;
+      const status = x.state !== "open" ? "انتهت هذه الصفقة، لا تدخلها الآن. " + outcome(prev)
+        : Math.abs(price - prev.entry) / Math.abs(prev.entry - prev.stop) > 0.25
+          ? "⚠️ ما زالت مفتوحة، لكن السعر ابتعد عن الدخول. لا تلاحقه."
+          : "⏳ ما زالت مفتوحة والسعر قريب من الدخول.";
+      $("current").innerHTML += `<div class="muted">آخر صفقة ظهرت:</div>` + card(prev, k, stats, status);
+    }
+  }
+  const key = frame + k[last].close;
+  if (lastSeen && lastSeen !== key && lastSeen.startsWith(frame) && t) beep();
+  lastSeen = key;
+
+  $("log").innerHTML = shown.filter(x => x.i < last).slice(-15).reverse()
+    .map(x => card(x, k, stats, outcome(x))).join("") || `<div class="card muted">لا توجد صفقات سابقة بهذه الفلترة.</div>`;
+  draw(k);
+}
+
+// ---------- جلب البيانات ----------
+let frame = "1h", latest = null;
+async function klines(host, interval, pages){
+  let rows = [], end = "";
+  for (let p = 0; p < pages; p++){
+    const res = await fetch(`${host}/api/v3/klines?symbol=BTCUSDT&interval=${interval}&limit=1000${end}`);
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    rows = data.concat(rows);
+    if (data.length < 1000) break;
+    end = "&endTime=" + (data[0][0] - 1);
+  }
+  return rows.map(r => ({o:+r[1], h:+r[2], l:+r[3], c:+r[4], v:+r[5], close:r[6]}));
+}
+async function load(){
+  const wanted = frame;
+  for (const host of HOSTS){
+    try{
+      const [main, big] = await Promise.all([klines(host, wanted, 3), klines(host, HIGHER[wanted], 2)]);
+      if (wanted !== frame) return;
+      latest = {main, big}; render(latest);
+      $("status").textContent = "BTC/USDT · Binance · آخر تحديث " + new Date().toLocaleTimeString("en-GB");
+      return;
+    }catch(e){ console.warn(host, e); }
+  }
+  $("status").textContent = "⚠️ تعذر جلب البيانات. سنحاول مجددًا خلال دقيقة.";
+}
+
+for (const id of ["rr","minScore","capital","risk"]){
+  try{ const v = localStorage.getItem("candles-" + id); if (v !== null) $(id).value = v; }catch(e){}
+  $(id).onchange = () => {
+    try{ localStorage.setItem("candles-" + id, $(id).value); }catch(e){}
+    if (latest) render(latest);
+  };
+}
+$("sound").onclick = () => {
+  audio = audio ? null : new (window.AudioContext || window.webkitAudioContext)();
+  $("sound").className = audio ? "on" : "";
+  $("sound").textContent = audio ? "🔔 التنبيه يعمل" : "🔕 التنبيه الصوتي";
+  beep();
+};
+for (const [key, name] of Object.entries(FRAMES)){
+  const b = document.createElement("button");
+  b.textContent = name; b.className = key === frame ? "on" : "";
+  b.onclick = () => {
+    frame = key; latest = null;
+    document.querySelectorAll("#frames button").forEach(x => x.className = x === b ? "on" : "");
+    ["summary","current","log"].forEach(id => $(id).innerHTML = "");
+    $("price").textContent = "…"; $("status").textContent = "جارٍ التحميل";
+    load();
+  };
+  $("frames").appendChild(b);
+}
+window.addEventListener("resize", () => latest && render(latest));
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>
